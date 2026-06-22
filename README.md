@@ -1,16 +1,59 @@
 # ProxyJam Python SDK
 
-Official Python client for the [ProxyJam API](https://docs.proxyjam.com).
+Official Python client for the [ProxyJam API](https://docs.proxyjam.com) — buy, provision, and
+manage proxies from your own code.
 
-## Install
+[![PyPI](https://img.shields.io/pypi/v/proxyjam.svg)](https://pypi.org/project/proxyjam/)
+[![Python](https://img.shields.io/pypi/pyversions/proxyjam.svg)](https://pypi.org/project/proxyjam/)
+[![CI](https://github.com/getproxyjam/clients/actions/workflows/ci.yml/badge.svg)](https://github.com/getproxyjam/clients/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-docs.proxyjam.com-0066FF.svg)](https://docs.proxyjam.com)
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quickstart](#quickstart)
+- [Configuration](#configuration)
+- [Authentication](#authentication)
+- [API reference](#api-reference)
+- [Idempotency](#idempotency)
+- [Pagination](#pagination)
+- [Error handling](#error-handling)
+- [Data models](#data-models)
+- [Development](#development)
+- [Contributing](#contributing)
+- [Security](#security)
+- [Changelog](#changelog)
+- [License](#license)
+
+## Features
+
+- **Sync and async** — `ProxyJamClient` and `AsyncProxyJamClient` expose the same surface.
+- **Fully typed** — every response is a frozen `dataclass`, so editors and type checkers know your data.
+- **Idempotent order creation** — pass an `idempotency_key` and retry safely.
+- **Complete error hierarchy** — every HTTP and transport failure maps to a specific exception.
+- **Cursor-free pagination** — simple `limit`/`offset` with a `total` count.
+- **Tiny footprint** — a single module with one dependency ([`httpx`](https://www.python-httpx.org/)).
+- **Bring your own HTTP client** — inject a configured `httpx.Client` / `httpx.AsyncClient` for
+  proxies, custom transports, or connection pooling.
+
+## Requirements
+
+- Python **3.13+**
+- An API key — generate one from your dashboard (see the
+  [authentication guide](https://docs.proxyjam.com/overview/authentication)).
+
+## Installation
 
 ```bash
 pip install proxyjam
 ```
 
-Requires Python 3.13+.
+## Quickstart
 
-## Usage
+### Synchronous
 
 ```python
 from client import ProxyJamClient
@@ -22,49 +65,254 @@ with ProxyJamClient(api_key="pj_live_...") as proxyjam:
     # Check wallet balances
     balances = proxyjam.wallets.list()
     usd = proxyjam.wallets.get_balance("USD")
+    print(usd.as_decimal())
 
     # List your orders
-    orders = proxyjam.orders.list()
+    orders = proxyjam.orders.list(limit=20)
+    print(orders.total)
 ```
 
-The client reads its key from the `PROXYJAM_API_KEY` environment variable when
-constructed via `ProxyJamClient.from_env()`.
-
-### Async
+### Asynchronous
 
 ```python
 import asyncio
+
 from client import AsyncProxyJamClient
 
 
 async def main() -> None:
     async with AsyncProxyJamClient(api_key="pj_live_...") as proxyjam:
-        catalog = await proxyjam.catalog.list()
-        print(catalog)
+        catalog = await proxyjam.catalog.list(kind="datacenter", country="US")
+        for group in catalog.kinds:
+            print(group.kind, len(group.offers))
 
 
 asyncio.run(main())
 ```
 
+### Load the key from the environment
+
+`from_env()` reads `PROXYJAM_API_KEY` and forwards any extra keyword arguments to the constructor:
+
+```python
+import os
+
+os.environ["PROXYJAM_API_KEY"] = "pj_live_..."
+
+with ProxyJamClient.from_env(timeout=10.0) as proxyjam:
+    ...
+```
+
+## Configuration
+
+Both clients accept the same arguments:
+
+| Argument | Default | Description |
+| --- | --- | --- |
+| `api_key` | _(required)_ | Your API key. Sent in the `X-API-Key` header. A blank key raises `ValueError`. |
+| `base_url` | `https://api.proxyjam.com/public/v1` | API root. A trailing slash is trimmed. |
+| `timeout` | `30.0` | Seconds, or an [`httpx.Timeout`](https://www.python-httpx.org/advanced/timeouts/). |
+| `user_agent` | `proxyjam-python/<version>` | Value of the `User-Agent` header. |
+| `default_headers` | `None` | Extra headers added to every request. |
+| `http_client` | `None` | A pre-built `httpx.Client` / `httpx.AsyncClient`. When supplied, the SDK does **not** close it for you. |
+
+Close the client with the context manager (recommended) or explicitly — `client.close()` for the
+sync client, `await client.aclose()` for the async one. After closing, calling a resource method
+raises `ProxyJamError`.
+
 ## Authentication
 
-Pass your API key to the client. Keys are sent in the `X-API-Key` header. See the
-[authentication guide](https://docs.proxyjam.com/overview/authentication) for how to
-generate and manage keys.
+Pass your key as `api_key`; the SDK sends it in the `X-API-Key` header on every request — never in
+the URL or body. See the
+[authentication guide](https://docs.proxyjam.com/overview/authentication) for how to generate,
+rotate, and revoke keys.
 
-## Errors
+## API reference
 
-All API failures raise subclasses of `ProxyJamError` (`AuthenticationError`,
-`PermissionError`, `NotFoundError`, `ConflictError`, `RateLimitError`, `ValidationError`,
-`ServerError`, and the transport errors `ProxyJamConnectionError` / `ProxyJamTimeoutError`).
+Resources are reached as attributes of the client: `proxyjam.catalog`, `proxyjam.orders`,
+`proxyjam.proxies`, `proxyjam.wallets`, `proxyjam.webhooks`. On the async client every method is a
+coroutine with an identical signature; just `await` it.
+
+### Catalog
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `catalog.list(*, kind=None, country=None, is_available=None)` | `Catalog` | List proxy offers, optionally filtered by kind, country, or availability. |
+
+### Orders
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `orders.create(*, offer_id, quantity=1, period_days=30, payment_method="wallet", payment_currency=None, promo_code=None, auto_renew=False, tarification_index=None, idempotency_key=None)` | `list[Order]` | Place an order. Returns one `Order` per provisioned unit. See [Idempotency](#idempotency). |
+| `orders.list(*, limit=50, offset=0)` | `OrderList` | List your orders, most recent first. |
+| `orders.get(order_id)` | `Order \| MobileProxy` | Fetch one order. Mobile rotating orders return a live `MobileProxy` snapshot. |
+| `orders.set_auto_renew(order_id, enabled)` | `Proxy \| MobileProxy` | Enable or disable auto-renewal. |
+| `orders.extend(order_id, *, months)` | `Proxy` | Extend the proxy's billing period. |
+| `orders.buy_bandwidth(order_id, *, gigabytes)` | `Proxy` | Add bandwidth to a metered proxy. |
+| `orders.traffic_usage(order_id)` | `TrafficUsage` | Traffic usage for a single order. |
+| `orders.traffic_summary()` | `TrafficUsage` | Aggregated traffic usage across your account. |
+
+```python
+created = proxyjam.orders.create(
+    offer_id=42,
+    quantity=2,
+    period_days=30,
+    payment_method="wallet",
+    idempotency_key="b3f1c2a4-...",
+)
+for order in created:
+    print(order.id, order.status)
+```
+
+### Proxies
+
+Operations on a provisioned proxy, addressed by its `order_id`. Methods that return `MobileProxy`
+apply to **mobile rotating** proxies; the rest apply to other proxy types.
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `proxies.reset_ip(order_id)` | `MobileProxy` | Rotate the proxy's IP now. |
+| `proxies.rotate_credentials(order_id, *, ips=None, passwords=None)` | `MobileProxy` | Replace allowed IPs and/or passwords. |
+| `proxies.rotate_signature(order_id, signature)` | `MobileProxy` | Change the device signature. |
+| `proxies.set_tags(order_id, tags)` | `MobileProxy` | Replace the proxy's tags. |
+| `proxies.release(order_id)` | `MobileProxy` | Release the proxy. |
+| `proxies.set_whitelist(order_id, ips)` | `Proxy` | Replace the IP allowlist. |
+| `proxies.change_protocol(order_id, protocol)` | `Proxy` | Switch protocol (e.g. `HTTP`, `SOCKS5`). |
+| `proxies.sync(order_id)` | `Proxy` | Re-sync proxy state from the backend. |
+| `proxies.signatures()` | `list[str]` | List available mobile signatures. |
+
+### Wallets
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `wallets.list()` | `list[WalletBalance]` | All wallet balances. |
+| `wallets.get_balance(currency)` | `WalletBalance` | Balance for one currency, e.g. `"USD"`. |
+| `wallets.transactions(currency, *, limit=50, offset=0)` | `TransactionList` | Paginated transaction history. |
+| `wallets.get_transaction(transaction_id)` | `Transaction` | A single transaction. |
+
+### Webhooks
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `webhooks.list()` | `WebhookList` | List your webhook endpoints. |
+| `webhooks.create(url, *, enabled=True)` | `WebhookEndpointWithSecret` | Register an endpoint. The signing secret is returned **once** — store it. |
+| `webhooks.update(endpoint_id, *, url=None, enabled=None)` | `WebhookEndpoint` | Update an endpoint's URL or enabled flag. |
+| `webhooks.delete(endpoint_id)` | `None` | Delete an endpoint. |
+| `webhooks.send_test(endpoint_id)` | `WebhookTestResult` | Send a test delivery and return the attempt detail. |
+
+```python
+endpoint = proxyjam.webhooks.create("https://example.com/hooks/proxyjam")
+print(endpoint.signing_secret)  # shown only at creation — persist it now
+```
+
+## Idempotency
+
+`orders.create()` accepts an `idempotency_key`. The SDK sends it both as the `Idempotency-Key`
+header and in the request body, so a retried call with the same key returns the original result
+instead of placing a second order. Reusing a key with a **different** payload raises
+`ConflictError`. Use a fresh UUID per logical order:
+
+```python
+import uuid
+
+key = str(uuid.uuid4())
+order = proxyjam.orders.create(offer_id=42, idempotency_key=key)
+```
+
+See the [idempotency guide](https://docs.proxyjam.com/overview/idempotency) for the full list of
+idempotent endpoints.
+
+## Pagination
+
+List endpoints take `limit` (default `50`) and `offset` (default `0`) and return a wrapper with a
+`total` count. Page by advancing the offset:
+
+```python
+offset, page_size = 0, 100
+while True:
+    page = proxyjam.orders.list(limit=page_size, offset=offset)
+    for order in page.orders:
+        ...
+    offset += page_size
+    if offset >= page.total:
+        break
+```
+
+## Error handling
+
+Every failure is a subclass of `ProxyJamError`, so a single `except` can catch them all. HTTP
+errors (`ProxyJamAPIError`) carry `status_code`, `code`, `request_id`, and `response_body`.
+
+| Exception | Raised when |
+| --- | --- |
+| `ProxyJamError` | Base class for everything below. |
+| `ProxyJamAPIError` | Any HTTP error response (base for the rows below). |
+| `AuthenticationError` | `401` — missing or invalid API key. |
+| `PermissionError` | `403` — authenticated but not authorized. |
+| `NotFoundError` | `404` — resource does not exist. |
+| `ConflictError` | `409` — idempotency mismatch or state conflict. |
+| `ValidationError` | `400` / `422` — invalid request body or params. |
+| `RateLimitError` | `429` — rate limit exceeded; check `.retry_after` (seconds). |
+| `ServerError` | `5xx` — backend failure. |
+| `ProxyJamTransportError` | Network failure — no HTTP response was received. |
+| `ProxyJamTimeoutError` | The request timed out. |
+| `ProxyJamConnectionError` | DNS, TCP, or TLS failure. |
+
+```python
+from client import ProxyJamClient, RateLimitError, ProxyJamAPIError
+
+with ProxyJamClient.from_env() as proxyjam:
+    try:
+        proxyjam.orders.create(offer_id=42)
+    except RateLimitError as e:
+        print("slow down; retry after", e.retry_after)
+    except ProxyJamAPIError as e:
+        print(e.status_code, e.code, e.request_id)
+```
+
+## Data models
+
+Responses are immutable `dataclass`es (`frozen`, `slots`, keyword-only). Each has a `from_dict`
+constructor, and most keep the original payload on `.raw` for fields the SDK doesn't model yet.
+
+- **Orders & proxies:** `Order`, `OrderList`, `Proxy`, `MobileProxy`
+- **Traffic:** `TrafficUsage`, `TrafficUsageSummary`, `TrafficUsagePoint`
+- **Billing:** `WalletBalance` (`.as_decimal()`), `Transaction` (`.amount_as_decimal()`), `TransactionList`
+- **Catalog:** `Catalog`, `ProxyOffersByKind`, `ProxyOffer`
+- **Webhooks:** `WebhookEndpoint`, `WebhookEndpointWithSecret`, `WebhookList`, `WebhookDelivery`,
+  `WebhookDeliveryAttempt`, `WebhookDeliveryDetail`, `WebhookTestResult`
+
+Monetary amounts are exposed as strings and converted to `Decimal` on demand to avoid float
+rounding:
+
+```python
+balance = proxyjam.wallets.get_balance("USD")
+if balance.as_decimal() < 5:
+    print("top up your wallet")
+```
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest -v
 ```
+
+Tests run entirely against `httpx.MockTransport` — no network access or API key required.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+## Security
+
+Found a vulnerability? Please follow the process in [SECURITY.md](SECURITY.md) — do not open a
+public issue.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © proxyjam
