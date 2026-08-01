@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="360" viewBox="0 0 1200 360"
+     role="img" aria-labelledby="title desc">
+  <title id="title">ProxyJam Python SDK</title>
+  <desc id="desc">Official typed Python client for the ProxyJam API: sync and async, one module, one dependency. pip install proxyjam.</desc>
+
+  <defs>
+    <linearGradient id="markA" x1="4.94" y1="1.68" x2="21.78" y2="33.08" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5356E1"/>
+      <stop offset="1" stop-color="#C8C9F3"/>
+    </linearGradient>
+    <linearGradient id="markB" x1="1.82" y1="-3.64" x2="35.75" y2="41.68" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8C8FEB"/>
+      <stop offset="1" stop-color="#B1BAF7"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="360" rx="22" fill="#0A0B10"/>
+  <rect x="0.6" y="0.6" width="1198.8" height="358.8" rx="21.4" fill="none" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1.2"/>
+
+  <g id="title-block" transform="translate(64 0)">
+    <g id="logo-mark" transform="translate(0 52) scale(1.5)">
+      <path d="M16 0.311523C24.6647 0.311523 31.6885 7.33527 31.6885 16C31.6885 24.6647 24.6647 31.6885 16 31.6885H0.311523V16C0.311523 7.33527 7.33527 0.311523 16 0.311523Z" fill="url(#markA)" stroke="url(#markB)" stroke-width="0.62"/>
+      <path fill-rule="evenodd" clip-rule="evenodd" d="M23.8087 15.4795C24.8094 15.2328 25.7143 14.6132 26.4525 13.7177C25.3611 12.5574 23.9298 11.8663 22.3704 12.1113C23.075 11.2043 23.3695 10.0238 23.2877 8.73691C21.9648 8.65247 20.7561 8.97094 19.8404 9.71784C20.1401 8.10989 19.4505 6.64475 18.2585 5.52362C17.3563 6.26739 16.735 7.17952 16.4921 8.18755C14.6117 7.20226 12.7414 7.17318 10.8201 8.93328C10.7318 9.01416 10.6434 9.0988 10.5549 9.18731C7.16332 12.5789 6.23399 20.7865 8.73583 23.2883C11.2377 25.7901 19.4453 24.8608 22.8368 21.4692C24.8694 19.4366 24.8671 17.464 23.8087 15.4795Z" fill="#FFFFFF"/>
+    </g>
+    <text x="70" y="83" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" letter-spacing="2.4" fill="#6E7488">OFFICIAL PYTHON SDK</text>
+
+    <text x="0" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="54" font-weight="650" fill="#F2F4FA">ProxyJam Python SDK</text>
+
+    <text x="0" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="23" fill="#A9AFC3">Typed sync + async client for the ProxyJam API.</text>
+    <text x="0" y="250" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="23" fill="#A9AFC3">One module, one dependency — httpx.</text>
+
+    <g id="first-command" transform="translate(0 286)">
+      <rect width="264" height="42" rx="10" fill="#12141D" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.2"/>
+      <text x="18" y="27" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#3385FF">pip install proxyjam</text>
+    </g>
+  </g>
+
+  <g id="proof" transform="translate(636 44)">
+    <rect width="520" height="272" rx="12" fill="#0D0F16" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.2"/>
+    <circle cx="18" cy="20" r="4" fill="#FFFFFF" fill-opacity="0.14"/>
+    <circle cx="32" cy="20" r="4" fill="#FFFFFF" fill-opacity="0.14"/>
+    <text x="48" y="26" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#6E7488">quickstart.py</text>
+    <line x1="1" y1="38" x2="519" y2="38" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1.2"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">
+      <text x="16" y="82" fill="#F2F4FA" xml:space="preserve"><tspan fill="#8C8FEB">from</tspan> client <tspan fill="#8C8FEB">import</tspan> ProxyJamClient</text>
+
+      <text x="16" y="130" fill="#F2F4FA" xml:space="preserve"><tspan fill="#8C8FEB">with</tspan> ProxyJamClient(api_key=<tspan fill="#3385FF">"pj_…"</tspan>) <tspan fill="#8C8FEB">as</tspan> pj:</text>
+
+      <text x="59" y="166" fill="#A9AFC3">orders = pj.orders.list(limit=20)</text>
+      <text x="59" y="202" fill="#A9AFC3">print(orders.total)</text>
+    </g>
+
+    <text x="16" y="248" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#6E7488"># same surface on AsyncProxyJamClient</text>
+  </g>
+</svg>

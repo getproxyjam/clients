@@ -761,13 +761,29 @@ class TestOrdersResource:
 
         r = _make_orders_resource(handler)
         r.create(offer_id=1, payment_method="wallet")
+        # period_days is omitted (default None) — the server defaults it to the
+        # 30-day option. Sending an explicit 30 would 422 a tarification_index
+        # that points at a non-30-day option.
         assert seen["body"] == {
             "offer_id": 1,
             "quantity": 1,
-            "period_days": 30,
             "payment_method": "wallet",
             "auto_renew": False,
         }
+
+    def test_create_with_index_omits_period_days(self) -> None:
+        """Regression: the wrapper must NOT force period_days=30 when a
+        tarification_index is given, or every non-30-day option 422s."""
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(201, json=[])
+
+        r = _make_orders_resource(handler)
+        r.create(offer_id=7, payment_method="wallet", tarification_index=3)
+        assert "period_days" not in seen["body"]
+        assert seen["body"]["tarification_index"] == 3
 
     def test_create_includes_tarification_index_when_provided(self) -> None:
         seen: dict[str, Any] = {}
@@ -940,6 +956,36 @@ class TestOrdersResource:
         r = _make_orders_resource(handler)
         r.extend("ord_1", months=6)
         assert seen["body"] == {"months": 6}
+
+    def test_extend_forwards_index_and_payment_currency(self) -> None:
+        """Mobile/Stars extends must be reachable via the SDK: the wrapper
+        forwards tarification_index and payment_currency, and dispatches a
+        mobile response to MobileProxy."""
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "type": "mobile",
+                    "order_id": "ord_1",
+                    "id": "px_1",
+                    "status": "active",
+                    "auto_renew": False,
+                    "expires_at": "2027-12-31T23:59:59+00:00",
+                    "host": "gw.example.com",
+                    "port": 24534,
+                    "username": "pj_abc",
+                    "password": "secret",
+                    "protocol": "HTTP",
+                },
+            )
+
+        r = _make_orders_resource(handler)
+        result = r.extend("ord_1", tarification_index=2, payment_currency="STAR")
+        assert seen["body"] == {"tarification_index": 2, "payment_currency": "STAR"}
+        assert isinstance(result, MobileProxy)
 
     def test_buy_bandwidth_uses_bandwidth_gb_field(self) -> None:
         seen: dict[str, Any] = {}
@@ -1870,9 +1916,7 @@ _CATALOG_OFFER_SAMPLE = {
     "is_available": True,
     "currency": "USD",
     "ip_version": "IPv4",
-    "description": "Pool of static residential IPs",
     "country_code": "US",
-    "price_from_usd": 3.5,
     "options": [
         {"price": 3.5, "period_days": 30, "period_name": "1 month"},
     ],
@@ -1928,7 +1972,8 @@ class TestCatalogResource:
         offer = catalog.kinds[0].offers[0]
         assert isinstance(offer, ProxyOffer)
         assert offer.id == 42
-        assert offer.price_from_usd == 3.5
+        assert offer.currency == "USD"
+        assert offer.options[0]["price"] == 3.5
         assert offer.options[0]["period_days"] == 30
 
     def test_list_passes_filters_as_query_params(self) -> None:
@@ -1939,10 +1984,11 @@ class TestCatalogResource:
             return httpx.Response(200, json={"kinds": [], "total": 0})
 
         r = _make_catalog_resource(handler)
-        r.list(kind="mobile", country="US", is_available=True)
+        r.list(kind="mobile", country="US", is_available=True, currency="STAR")
         assert "kind=mobile" in seen["url"]
         assert "country=US" in seen["url"]
         assert "is_available=true" in seen["url"].lower()
+        assert "currency=STAR" in seen["url"]
 
     def test_list_omits_unfilled_params(self) -> None:
         seen: dict[str, str] = {}

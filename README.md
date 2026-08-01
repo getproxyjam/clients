@@ -1,32 +1,17 @@
-# ProxyJam Python SDK
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="ProxyJam Python SDK — official typed sync and async client for the ProxyJam API. One module, one dependency. pip install proxyjam.">
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/proxyjam/"><img src="https://img.shields.io/pypi/v/proxyjam.svg" alt="PyPI"></a>
+  <a href="https://pypi.org/project/proxyjam/"><img src="https://img.shields.io/pypi/pyversions/proxyjam.svg" alt="Python"></a>
+  <a href="https://github.com/getproxyjam/clients/actions/workflows/ci.yml"><img src="https://github.com/getproxyjam/clients/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://docs.proxyjam.com"><img src="https://img.shields.io/badge/docs-docs.proxyjam.com-0066FF.svg" alt="Docs"></a>
+</p>
 
 Official Python client for the [ProxyJam API](https://docs.proxyjam.com) — buy, provision, and
 manage proxies from your own code.
-
-[![PyPI](https://img.shields.io/pypi/v/proxyjam.svg)](https://pypi.org/project/proxyjam/)
-[![Python](https://img.shields.io/pypi/pyversions/proxyjam.svg)](https://pypi.org/project/proxyjam/)
-[![CI](https://github.com/getproxyjam/clients/actions/workflows/ci.yml/badge.svg)](https://github.com/getproxyjam/clients/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-docs.proxyjam.com-0066FF.svg)](https://docs.proxyjam.com)
-
-## Contents
-
-- [Features](#features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Quickstart](#quickstart)
-- [Configuration](#configuration)
-- [Authentication](#authentication)
-- [API reference](#api-reference)
-- [Idempotency](#idempotency)
-- [Pagination](#pagination)
-- [Error handling](#error-handling)
-- [Data models](#data-models)
-- [Development](#development)
-- [Contributing](#contributing)
-- [Security](#security)
-- [Changelog](#changelog)
-- [License](#license)
 
 ## Features
 
