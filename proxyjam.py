@@ -379,6 +379,7 @@ class Order:
     proxy_protocol: str | None = None
     proxy_status: str | None = None
     proxy_expires_at: datetime | None = None
+    current_ip: str | None = None
     bandwidth_total_gb: float | None = None
     bandwidth_used_gb: float | None = None
     whitelisted_ips: list[str] = field(default_factory=list)
@@ -421,6 +422,7 @@ class Order:
             proxy_protocol=data.get("proxy_protocol"),
             proxy_status=data.get("proxy_status"),
             proxy_expires_at=_parse_dt(data.get("proxy_expires_at")),
+            current_ip=data.get("current_ip"),
             bandwidth_total_gb=data.get("bandwidth_total_gb"),
             bandwidth_used_gb=data.get("bandwidth_used_gb"),
             whitelisted_ips=list(data.get("whitelisted_ips", [])),
@@ -667,9 +669,8 @@ class ProxyOffer:
     is_available: bool
     currency: str
     ip_version: str | None = None
-    description: str | None = None
     country_code: str | None = None
-    price_from_usd: float | None = None
+    # ``currency`` states the currency of each option's ``price`` (USD or STAR).
     options: list[dict[str, Any]] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -683,9 +684,7 @@ class ProxyOffer:
             is_available=bool(data["is_available"]),
             currency=str(data["currency"]),
             ip_version=data.get("ip_version"),
-            description=data.get("description"),
             country_code=data.get("country_code"),
-            price_from_usd=data.get("price_from_usd"),
             options=[dict(o) for o in data.get("options", [])],
             raw=dict(data),
         )
@@ -918,7 +917,7 @@ def _build_create_order_body(
     *,
     offer_id: int,
     quantity: int,
-    period_days: int,
+    period_days: int | None,
     payment_method: str,
     payment_currency: str | None,
     promo_code: str | None,
@@ -930,10 +929,14 @@ def _build_create_order_body(
     body: dict[str, Any] = {
         "offer_id": offer_id,
         "quantity": quantity,
-        "period_days": period_days,
         "payment_method": payment_method,
         "auto_renew": auto_renew,
     }
+    # Only send ``period_days`` when the caller set it — otherwise the
+    # server would treat the default 30 as a hard constraint and 422 any
+    # ``tarification_index`` that points at a non-30-day option.
+    if period_days is not None:
+        body["period_days"] = period_days
     if payment_currency is not None:
         body["payment_currency"] = payment_currency
     if promo_code is not None:
@@ -949,6 +952,29 @@ def _build_create_order_body(
     return body
 
 
+def _build_extend_order_body(
+    *,
+    months: int | None,
+    tarification_index: int | None,
+    payment_currency: str | None,
+) -> dict[str, Any]:
+    """Shared body builder for sync/async OrdersResource.extend.
+
+    Static (residential/datacenter) proxies extend by ``months``; mobile
+    rotating proxies extend by ``tarification_index`` (and may be paid in
+    Stars via ``payment_currency='STAR'``). Exactly one of ``months`` /
+    ``tarification_index`` should be set; the server enforces this.
+    """
+    body: dict[str, Any] = {}
+    if months is not None:
+        body["months"] = months
+    if tarification_index is not None:
+        body["tarification_index"] = tarification_index
+    if payment_currency is not None:
+        body["payment_currency"] = payment_currency
+    return body
+
+
 class OrdersResource:
     def __init__(self, transport: _Transport) -> None:
         self._t = transport
@@ -958,7 +984,7 @@ class OrdersResource:
         *,
         offer_id: int,
         quantity: int = 1,
-        period_days: int = 30,
+        period_days: int | None = None,
         payment_method: str = "wallet",
         payment_currency: str | None = None,
         promo_code: str | None = None,
@@ -966,6 +992,14 @@ class OrdersResource:
         tarification_index: int | None = None,
         idempotency_key: str | None = None,
     ) -> list[Order]:
+        """Create proxy order(s).
+
+        ``tarification_index`` picks an entry from the offer's
+        ``options`` array and is the primary selector for every offer
+        kind (required for mobile rotating). Without it,
+        ``period_days`` must exactly match one option's period
+        (30/60/…/360) — the default 30 maps to the 1-month option.
+        """
         body = _build_create_order_body(
             offer_id=offer_id,
             quantity=quantity,
@@ -1021,12 +1055,31 @@ class OrdersResource:
             return MobileProxy.from_dict(data)
         return Proxy.from_dict(data)
 
-    def extend(self, order_id: str, *, months: int) -> Proxy:
+    def extend(
+        self,
+        order_id: str,
+        *,
+        months: int | None = None,
+        tarification_index: int | None = None,
+        payment_currency: str | None = None,
+    ) -> Proxy | MobileProxy:
+        """Extend an order.
+
+        Static proxies: pass ``months``. Mobile rotating proxies: pass
+        ``tarification_index`` (the option to re-bill), optionally with
+        ``payment_currency='STAR'`` to pay in Stars.
+        """
         data = self._t.request(
             "POST",
             f"/orders/{order_id}/extend",
-            json={"months": months},
+            json=_build_extend_order_body(
+                months=months,
+                tarification_index=tarification_index,
+                payment_currency=payment_currency,
+            ),
         )
+        if isinstance(data, dict) and data.get("type") == "mobile":
+            return MobileProxy.from_dict(data)
         return Proxy.from_dict(data)
 
     def buy_bandwidth(self, order_id: str, *, gigabytes: int) -> Proxy:
@@ -1055,7 +1108,7 @@ class AsyncOrdersResource:
         *,
         offer_id: int,
         quantity: int = 1,
-        period_days: int = 30,
+        period_days: int | None = None,
         payment_method: str = "wallet",
         payment_currency: str | None = None,
         promo_code: str | None = None,
@@ -1063,6 +1116,14 @@ class AsyncOrdersResource:
         tarification_index: int | None = None,
         idempotency_key: str | None = None,
     ) -> list[Order]:
+        """Create proxy order(s).
+
+        ``tarification_index`` picks an entry from the offer's
+        ``options`` array and is the primary selector for every offer
+        kind (required for mobile rotating). Without it,
+        ``period_days`` must exactly match one option's period
+        (30/60/…/360) — the default 30 maps to the 1-month option.
+        """
         body = _build_create_order_body(
             offer_id=offer_id,
             quantity=quantity,
@@ -1108,12 +1169,26 @@ class AsyncOrdersResource:
             return MobileProxy.from_dict(data)
         return Proxy.from_dict(data)
 
-    async def extend(self, order_id: str, *, months: int) -> Proxy:
+    async def extend(
+        self,
+        order_id: str,
+        *,
+        months: int | None = None,
+        tarification_index: int | None = None,
+        payment_currency: str | None = None,
+    ) -> Proxy | MobileProxy:
+        """Async counterpart of ``OrdersResource.extend``."""
         data = await self._t.request(
             "POST",
             f"/orders/{order_id}/extend",
-            json={"months": months},
+            json=_build_extend_order_body(
+                months=months,
+                tarification_index=tarification_index,
+                payment_currency=payment_currency,
+            ),
         )
+        if isinstance(data, dict) and data.get("type") == "mobile":
+            return MobileProxy.from_dict(data)
         return Proxy.from_dict(data)
 
     async def buy_bandwidth(self, order_id: str, *, gigabytes: int) -> Proxy:
@@ -1348,6 +1423,7 @@ def _build_catalog_params(
     kind: str | None,
     country: str | None,
     is_available: bool | None,
+    currency: str | None,
 ) -> dict[str, Any] | None:
     params: dict[str, Any] = {}
     if kind is not None:
@@ -1356,6 +1432,8 @@ def _build_catalog_params(
         params["country"] = country
     if is_available is not None:
         params["is_available"] = is_available
+    if currency is not None:
+        params["currency"] = currency
     return params or None
 
 
@@ -1369,11 +1447,12 @@ class CatalogResource:
         kind: str | None = None,
         country: str | None = None,
         is_available: bool | None = None,
+        currency: str | None = None,
     ) -> Catalog:
         data = self._t.request(
             "GET",
             "/catalog",
-            params=_build_catalog_params(kind, country, is_available),
+            params=_build_catalog_params(kind, country, is_available, currency),
         )
         return Catalog.from_dict(data)
 
@@ -1388,11 +1467,12 @@ class AsyncCatalogResource:
         kind: str | None = None,
         country: str | None = None,
         is_available: bool | None = None,
+        currency: str | None = None,
     ) -> Catalog:
         data = await self._t.request(
             "GET",
             "/catalog",
-            params=_build_catalog_params(kind, country, is_available),
+            params=_build_catalog_params(kind, country, is_available, currency),
         )
         return Catalog.from_dict(data)
 
@@ -1499,7 +1579,7 @@ class AsyncWebhooksResource:
 # Sync facade
 # ---------------------------------------------------------------------------
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Real route handlers are mounted at /public/v1 on the API host. /sdk/v1 is
 # the docs-only mount (hosts no routers); pointing the default there would

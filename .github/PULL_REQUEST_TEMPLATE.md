@@ -13,7 +13,7 @@
 
 - [ ] Tests added or updated (`test_client.py`)
 - [ ] `pytest -v` passes locally
-- [ ] `ruff format .`, `ruff check .`, and `mypy client.py` pass
+- [ ] `ruff format .`, `ruff check .`, and `mypy proxyjam.py` pass
 - [ ] Public surface changes are reflected in `README.md`
 - [ ] `CHANGELOG.md` updated under `Unreleased`
 - [ ] No new runtime dependencies (stdlib + `httpx` only)

@@ -26,12 +26,13 @@ Homepage = "https://github.com/getproxyjam/clients"
 Documentation = "https://docs.proxyjam.com"
 Issues = "https://github.com/getproxyjam/clients/issues"
 
-# Single-file SDK: package the top-level `client` module only.
+# Single-file SDK: `proxyjam` is the module; `client` is the deprecated 0.1.x
+# import path kept as a re-export shim.
 # NOTE: intentionally no [tool.ruff] / [tool.mypy] tables — in the monorepo the
 # root pyproject.toml governs linting of this folder; adding tool tables here
 # would override it for clients/.
 [tool.setuptools]
-py-modules = ["client"]
+py-modules = ["proxyjam", "client"]
 
 [tool.setuptools.dynamic]
-version = { attr = "client.__version__" }
+version = { attr = "proxyjam.__version__" }

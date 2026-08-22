@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from client import (
+from proxyjam import (
     AsyncCatalogResource,
     AsyncOrdersResource,
     AsyncProxiesResource,
@@ -54,7 +54,7 @@ from client import (
     _AsyncTransport,  # type: ignore[attr-defined]
     _Transport,  # type: ignore[attr-defined]
 )
-from client import PermissionError as ProxyJamPermissionError
+from proxyjam import PermissionError as ProxyJamPermissionError
 
 
 def test_test_rig_works() -> None:
@@ -197,7 +197,7 @@ class TestSyncTransport:
         assert "boom" in str(ei.value)
 
     def test_429_parses_retry_after_numeric(self) -> None:
-        from client import RateLimitError
+        from proxyjam import RateLimitError
 
         t = _Transport(
             api_key="pj",
@@ -218,7 +218,7 @@ class TestSyncTransport:
         assert ei.value.status_code == 429
 
     def test_429_without_retry_after(self) -> None:
-        from client import RateLimitError
+        from proxyjam import RateLimitError
 
         t = _Transport(
             api_key="pj",
@@ -286,7 +286,7 @@ class TestSyncTransport:
         assert ei.value.response_body == "oops"
 
     def test_timeout_wraps_to_ProxyJamTimeoutError(self) -> None:
-        from client import ProxyJamTimeoutError
+        from proxyjam import ProxyJamTimeoutError
 
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("slow")
@@ -302,7 +302,7 @@ class TestSyncTransport:
             t.request("GET", "/x")
 
     def test_connection_error_wraps_to_ProxyJamConnectionError(self) -> None:
-        from client import ProxyJamConnectionError
+        from proxyjam import ProxyJamConnectionError
 
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("nope")
@@ -379,7 +379,7 @@ class TestAsyncTransport:
         assert seen["x_api_key"] == "pj_async"
 
     async def test_status_maps_to_typed_exception(self) -> None:
-        from client import NotFoundError
+        from proxyjam import NotFoundError
 
         t = _AsyncTransport(
             api_key="pj",
@@ -396,7 +396,7 @@ class TestAsyncTransport:
         assert "missing" in str(ei.value)
 
     async def test_timeout_wraps(self) -> None:
-        from client import ProxyJamTimeoutError
+        from proxyjam import ProxyJamTimeoutError
 
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("slow")
@@ -1580,7 +1580,7 @@ class TestProxyJamClient:
     def test_exposes_resource_namespaces(self) -> None:
         c = ProxyJamClient(api_key="pj")
         try:
-            from client import OrdersResource, ProxiesResource, WalletsResource
+            from proxyjam import OrdersResource, ProxiesResource, WalletsResource
 
             assert isinstance(c.orders, OrdersResource)
             assert isinstance(c.proxies, ProxiesResource)
@@ -2277,3 +2277,32 @@ class TestAsyncFacadeNamespaces:
             await client.catalog.list()
         with pytest.raises(ProxyJamError):
             await client.webhooks.list()
+
+
+class TestDeprecatedClientModuleAlias:
+    """`from client import ...` was the 0.1.x import path and must keep working."""
+
+    def test_alias_module_warns_on_import(self) -> None:
+        import importlib
+
+        import client as legacy
+
+        # The module is already in sys.modules by now, so re-execute it to
+        # observe the import-time warning.
+        with pytest.warns(DeprecationWarning, match="import `proxyjam` instead"):
+            importlib.reload(legacy)
+
+    def test_alias_module_reexports_the_public_api(self) -> None:
+        import client as legacy
+        import proxyjam
+
+        assert legacy.ProxyJamClient is proxyjam.ProxyJamClient
+        assert legacy.AsyncProxyJamClient is proxyjam.AsyncProxyJamClient
+        assert legacy.__all__ == proxyjam.__all__
+
+    def test_alias_module_reexports_every_documented_name(self) -> None:
+        import client as legacy
+        import proxyjam
+
+        for name in proxyjam.__all__:
+            assert getattr(legacy, name) is getattr(proxyjam, name), name

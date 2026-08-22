@@ -8,7 +8,7 @@ changes upstream so they flow back on the next publish.
 
 ## Ground rules
 
-The SDK is intentionally a **single self-contained module** (`client.py`) with **one runtime
+The SDK is intentionally a **single self-contained module** (`proxyjam.py`) with **one runtime
 dependency**, `httpx`. Please keep it that way:
 
 - No imports outside the standard library and `httpx`.
@@ -30,11 +30,11 @@ same `pytest -v` on every push and pull request to `main`.
 ## Making a change
 
 1. Fork the repo and create a branch from `main`.
-2. Make your change in `client.py` and add or update tests in `test_client.py`.
+2. Make your change in `proxyjam.py` and add or update tests in `test_client.py`.
 3. Keep the style consistent with the surrounding code (PEP 8, ruff defaults). Format and type-check
    before pushing:
    ```bash
-   ruff format . && ruff check . && mypy client.py
+   ruff format . && ruff check . && mypy proxyjam.py
    ```
 4. Make sure the suite is green: `pytest -v`.
 5. Update `README.md` if you changed the public surface, and add an entry to `CHANGELOG.md` under
@@ -43,7 +43,7 @@ same `pytest -v` on every push and pull request to `main`.
 
 ## Releases
 
-Maintainers publish to PyPI. A release bumps `__version__` in `client.py`, tags the commit
+Maintainers publish to PyPI. A release bumps `__version__` in `proxyjam.py`, tags the commit
 `vX.Y.Z`, and publishes a GitHub Release; the `Release` workflow then verifies the tag matches the
 package version, runs the tests, builds the distribution, and uploads it to PyPI via trusted
 publishing. Contributors do not need to publish anything.

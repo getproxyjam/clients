@@ -15,9 +15,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Verify tag matches client.__version__
+      - name: Verify tag matches proxyjam.__version__
         run: |
-          VERSION=$(python -c "import re,pathlib;print(re.search(r'__version__\s*=\s*\"([^\"]+)\"',pathlib.Path('client.py').read_text()).group(1))")
+          VERSION=$(python -c "import re,pathlib;print(re.search(r'__version__\s*=\s*\"([^\"]+)\"',pathlib.Path('proxyjam.py').read_text()).group(1))")
           TAG="${GITHUB_REF_NAME#v}"
           echo "package=$VERSION tag=$TAG"
           test "$VERSION" = "$TAG" || { echo "::error::release tag '$TAG' != package version '$VERSION'"; exit 1; }

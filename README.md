@@ -36,12 +36,15 @@ manage proxies from your own code.
 pip install proxyjam
 ```
 
+The module is imported as `proxyjam`. Releases up to 0.1.x installed it as `client`; that name
+still works as a deprecated alias and will be removed in a future major release.
+
 ## Quickstart
 
 ### Synchronous
 
 ```python
-from client import ProxyJamClient
+from proxyjam import ProxyJamClient
 
 with ProxyJamClient(api_key="pj_live_...") as proxyjam:
     # Browse the catalog
@@ -62,7 +65,7 @@ with ProxyJamClient(api_key="pj_live_...") as proxyjam:
 ```python
 import asyncio
 
-from client import AsyncProxyJamClient
+from proxyjam import AsyncProxyJamClient
 
 
 async def main() -> None:
@@ -122,7 +125,7 @@ coroutine with an identical signature; just `await` it.
 
 | Method | Returns | Description |
 | --- | --- | --- |
-| `catalog.list(*, kind=None, country=None, is_available=None)` | `Catalog` | List proxy offers, optionally filtered by kind, country, or availability. |
+| `catalog.list(*, kind=None, country=None, is_available=None, currency=None)` | `Catalog` | List proxy offers, optionally filtered by kind, country, or availability. `currency` selects the price currency (`USD` or `STAR`). |
 
 ### Orders
 
@@ -244,7 +247,7 @@ errors (`ProxyJamAPIError`) carry `status_code`, `code`, `request_id`, and `resp
 | `ProxyJamConnectionError` | DNS, TCP, or TLS failure. |
 
 ```python
-from client import ProxyJamClient, RateLimitError, ProxyJamAPIError
+from proxyjam import ProxyJamClient, RateLimitError, ProxyJamAPIError
 
 with ProxyJamClient.from_env() as proxyjam:
     try:
