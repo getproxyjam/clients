@@ -118,14 +118,14 @@ rotate, and revoke keys.
 ## API reference
 
 Resources are reached as attributes of the client: `proxyjam.catalog`, `proxyjam.orders`,
-`proxyjam.proxies`, `proxyjam.wallets`, `proxyjam.webhooks`. On the async client every method is a
-coroutine with an identical signature; just `await` it.
+`proxyjam.proxies`, `proxyjam.wallets`, `proxyjam.webhooks`, `proxyjam.ip_check`. On the async
+client every method is a coroutine with an identical signature; just `await` it.
 
 ### Catalog
 
 | Method | Returns | Description |
 | --- | --- | --- |
-| `catalog.list(*, kind=None, country=None, is_available=None, currency=None)` | `Catalog` | List proxy offers, optionally filtered by kind, country, or availability. `currency` selects the price currency (`USD` or `STAR`). |
+| `catalog.list(*, kind=None, country=None, city=None, region=None, is_available=None, currency=None)` | `Catalog` | List proxy offers, optionally filtered by kind, country, availability, or `city`/`region` (usable separately or together). These narrow which ISPs are offered — orders are still placed by ISP, so the proxy comes from that ISP's pool and a specific city is never guaranteed. Needs a backend release that ships ISP/city filtering: an older server that predates `city`/`region` ignores them as unknown query params and returns the catalog unfiltered; a server that has them but has location filtering off for your account raises `PermissionError` (403). `currency` selects the price currency (`USD` or `STAR`). |
 
 ### Orders
 
@@ -168,6 +168,57 @@ apply to **mobile rotating** proxies; the rest apply to other proxy types.
 | `proxies.change_protocol(order_id, protocol)` | `Proxy` | Switch protocol (e.g. `HTTP`, `SOCKS5`). |
 | `proxies.sync(order_id)` | `Proxy` | Re-sync proxy state from the backend. |
 | `proxies.signatures()` | `list[str]` | List available mobile signatures. |
+| `proxies.check(order_id, *, timeout=15.0)` | `ProxyCheck` | Send one request through the order's proxy and report the exit address and latency. |
+| `proxies.check_endpoint(*, host, port, username=None, password=None, protocol="HTTP", order_id=None, timeout=15.0, http_client=None)` | `ProxyCheck` | The same check against credentials you already hold; pass `http_client` to probe with a client you routed yourself. |
+
+#### Checking that a proxy works
+
+`proxies.check()` reads the credentials off the order, sends one request through the proxy, and
+reports the address our API saw it arrive from. The exit address is measured rather than
+asserted, so a passing check is evidence the proxy carries traffic.
+
+```python
+result = proxyjam.proxies.check("ord_...")
+
+if result.ok:
+    print(result.exit_ip, result.latency_ms)
+else:
+    print("not usable:", result.error)
+```
+
+A proxy that does not answer comes back as `ok=False` with the reason in `error`, because a dead
+proxy is the *result* of a check and not a failure of the call. Exceptions stay for your own
+mistakes: an unknown order raises `NotFoundError`, an order with nothing provisioned yet raises
+`ProxyJamError`, and a rejected key raises `AuthenticationError`. Credentials are never included
+in `error`.
+
+Checking a **SOCKS** proxy needs the optional extra:
+
+```sh
+pip install "proxyjam[socks]"
+```
+
+### IP checks
+
+Scores a public address against three independent reputation sources. Billable — see
+[IP reputation](https://docs.proxyjam.com/overview/ip-reputation) for the pricing and the free
+allowance. This is about an address's *reputation*; to find out whether a proxy works, use
+`proxies.check()` above.
+
+| Method | Returns | Description |
+| --- | --- | --- |
+| `ip_check.check(ip, *, idempotency_key=None)` | `IpCheck` | Score one address. Pass a key so a retry replays the original answer instead of paying twice. |
+| `ip_check.quota()` | `IpCheckQuota` | Free checks left, and what a paid one costs. |
+| `ip_check.list(*, limit=50, offset=0)` | `IpCheckList` | Past checks, newest first. |
+| `ip_check.get(check_id)` | `IpCheck` | One past check in full. |
+
+```python
+quota = proxyjam.ip_check.quota()
+print(quota.free_available, quota.price_as_decimal())
+
+result = proxyjam.ip_check.check("8.8.8.8", idempotency_key="b3f1c2a4-...")
+print(result.verdict, result.risk_score)
+```
 
 ### Wallets
 
@@ -263,12 +314,14 @@ with ProxyJamClient.from_env() as proxyjam:
 Responses are immutable `dataclass`es (`frozen`, `slots`, keyword-only). Each has a `from_dict`
 constructor, and most keep the original payload on `.raw` for fields the SDK doesn't model yet.
 
-- **Orders & proxies:** `Order`, `OrderList`, `Proxy`, `MobileProxy`
+- **Orders & proxies:** `Order`, `OrderList`, `Proxy`, `MobileProxy`, `ProxyCheck`
 - **Traffic:** `TrafficUsage`, `TrafficUsageSummary`, `TrafficUsagePoint`
 - **Billing:** `WalletBalance` (`.as_decimal()`), `Transaction` (`.amount_as_decimal()`), `TransactionList`
-- **Catalog:** `Catalog`, `ProxyOffersByKind`, `ProxyOffer`
+- **Catalog:** `Catalog`, `ProxyOffersByKind`, `ProxyOffer`, `OfferLocation`
 - **Webhooks:** `WebhookEndpoint`, `WebhookEndpointWithSecret`, `WebhookList`, `WebhookDelivery`,
   `WebhookDeliveryAttempt`, `WebhookDeliveryDetail`, `WebhookTestResult`
+- **IP checks:** `IpCheck`, `IpCheckCharge`, `IpCheckVendor`, `IpCheckSignals`, `IpCheckQuota`,
+  `IpCheckSummary`, `IpCheckList`
 
 Monetary amounts are exposed as strings and converted to `Decimal` on demand to avoid float
 rounding:

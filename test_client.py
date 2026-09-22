@@ -1,8 +1,11 @@
-"""Smoke tests for the ProxyJam SDK (client.py).
+"""Smoke tests for the ProxyJam SDK (proxyjam.py, and the `client` alias).
 
 They use `httpx.MockTransport` (no `respx` dep). The test runner is:
 
-    pytest test_client.py -v
+    pytest -v
+
+The proxy self-check, the IP check, the async resources and the transport's
+edge cases live in their own files next to this one.
 """
 
 import json
@@ -24,6 +27,7 @@ from proxyjam import (
     ConflictError,
     MobileProxy,
     NotFoundError,
+    OfferLocation,
     Order,
     OrderList,
     OrdersResource,
@@ -1729,7 +1733,73 @@ class TestFromEnv:
             await c.aclose()
 
 
+# Every name the 0.1.x package exported. A customer who wrote
+# ``from client import X`` for any of these must keep working through the
+# alias, so removing one from ``proxyjam.__all__`` is a breaking change.
+_NAMES_EXPORTED_BY_0_1_X = frozenset(
+    {
+        "ProxyJamClient",
+        "AsyncProxyJamClient",
+        "OrdersResource",
+        "AsyncOrdersResource",
+        "ProxiesResource",
+        "AsyncProxiesResource",
+        "WalletsResource",
+        "AsyncWalletsResource",
+        "CatalogResource",
+        "AsyncCatalogResource",
+        "WebhooksResource",
+        "AsyncWebhooksResource",
+        "Order",
+        "OrderList",
+        "Proxy",
+        "MobileProxy",
+        "TrafficUsage",
+        "TrafficUsageSummary",
+        "TrafficUsagePoint",
+        "WalletBalance",
+        "Transaction",
+        "TransactionList",
+        "ProxyOffer",
+        "ProxyOffersByKind",
+        "Catalog",
+        "WebhookEndpoint",
+        "WebhookEndpointWithSecret",
+        "WebhookList",
+        "WebhookDelivery",
+        "WebhookDeliveryAttempt",
+        "WebhookDeliveryDetail",
+        "WebhookTestResult",
+        "ProxyJamError",
+        "ProxyJamAPIError",
+        "AuthenticationError",
+        "PermissionError",
+        "NotFoundError",
+        "ConflictError",
+        "ValidationError",
+        "RateLimitError",
+        "ServerError",
+        "ProxyJamTransportError",
+        "ProxyJamTimeoutError",
+        "ProxyJamConnectionError",
+        "__version__",
+    }
+)
+
+
 class TestPublicSurface:
+    def test_every_0_1_x_name_is_still_exported_by_both_modules(self) -> None:
+        import client as cc
+        import proxyjam
+
+        assert len(_NAMES_EXPORTED_BY_0_1_X) == 45
+        for name in sorted(_NAMES_EXPORTED_BY_0_1_X):
+            assert hasattr(proxyjam, name), f"proxyjam lost {name}"
+            assert hasattr(cc, name), f"the client alias lost {name}"
+            assert getattr(cc, name) is getattr(proxyjam, name), name
+            if name != "__version__":
+                assert name in proxyjam.__all__, f"{name} dropped from __all__"
+
     def test_public_names_are_in_all(self) -> None:
         import client as cc
 
@@ -1746,6 +1816,7 @@ class TestPublicSurface:
             "WalletBalance",
             "Transaction",
             "TransactionList",
+            "OfferLocation",
             "ProxyOffer",
             "ProxyOffersByKind",
             "Catalog",
@@ -1917,6 +1988,10 @@ _CATALOG_OFFER_SAMPLE = {
     "currency": "USD",
     "ip_version": "IPv4",
     "country_code": "US",
+    "locations": [
+        {"city": "New York City", "region": "New York"},
+        {"city": "Albany", "region": "New York"},
+    ],
     "options": [
         {"price": 3.5, "period_days": 30, "period_name": "1 month"},
     ],
@@ -1943,6 +2018,62 @@ def _make_async_catalog_resource(handler) -> AsyncCatalogResource:
         http_client=_mock_async_client(handler),
     )
     return AsyncCatalogResource(transport)
+
+
+class TestOfferLocationParsing:
+    """`ProxyOffer.locations` tolerates a server on a different version:
+    a missing/null `locations`, or a malformed entry inside it, must not
+    raise — it degrades to `[]` or drops just that entry."""
+
+    def test_missing_locations_gives_empty_list(self) -> None:
+        data = dict(_CATALOG_OFFER_SAMPLE)
+        del data["locations"]
+        offer = ProxyOffer.from_dict(data)
+        assert offer.locations == []
+
+    def test_null_locations_gives_empty_list(self) -> None:
+        offer = ProxyOffer.from_dict({**_CATALOG_OFFER_SAMPLE, "locations": None})
+        assert offer.locations == []
+
+    def test_non_list_locations_gives_empty_list(self) -> None:
+        offer = ProxyOffer.from_dict(
+            {**_CATALOG_OFFER_SAMPLE, "locations": {"city": "New York City"}}
+        )
+        assert offer.locations == []
+
+    def test_malformed_entries_are_skipped_valid_siblings_kept(self) -> None:
+        offer = ProxyOffer.from_dict(
+            {
+                **_CATALOG_OFFER_SAMPLE,
+                "locations": [
+                    {"city": "New York City", "region": "New York"},
+                    {"region": "New York"},  # no city at all
+                    "not-a-dict",
+                    {"city": "", "region": "New York"},  # empty city
+                    {"city": 123},  # non-string city
+                    {"city": "Albany"},
+                ],
+            }
+        )
+        assert offer.locations == [
+            OfferLocation(city="New York City", region="New York"),
+            OfferLocation(city="Albany"),
+        ]
+
+    def test_region_empty_or_non_string_becomes_none(self) -> None:
+        offer = ProxyOffer.from_dict(
+            {
+                **_CATALOG_OFFER_SAMPLE,
+                "locations": [
+                    {"city": "A", "region": ""},
+                    {"city": "B", "region": 123},
+                ],
+            }
+        )
+        assert offer.locations == [
+            OfferLocation(city="A", region=None),
+            OfferLocation(city="B", region=None),
+        ]
 
 
 class TestCatalogResource:
@@ -1973,6 +2104,10 @@ class TestCatalogResource:
         assert isinstance(offer, ProxyOffer)
         assert offer.id == 42
         assert offer.currency == "USD"
+        assert offer.locations == [
+            OfferLocation(city="New York City", region="New York"),
+            OfferLocation(city="Albany", region="New York"),
+        ]
         assert offer.options[0]["price"] == 3.5
         assert offer.options[0]["period_days"] == 30
 
@@ -1984,11 +2119,32 @@ class TestCatalogResource:
             return httpx.Response(200, json={"kinds": [], "total": 0})
 
         r = _make_catalog_resource(handler)
-        r.list(kind="mobile", country="US", is_available=True, currency="STAR")
+        r.list(
+            kind="mobile",
+            country="US",
+            city="New York City",
+            region="New York",
+            is_available=True,
+            currency="STAR",
+        )
         assert "kind=mobile" in seen["url"]
         assert "country=US" in seen["url"]
+        assert "city=New+York+City" in seen["url"]
+        assert "region=New+York" in seen["url"]
         assert "is_available=true" in seen["url"].lower()
         assert "currency=STAR" in seen["url"]
+
+    def test_list_passes_region_without_city(self) -> None:
+        seen: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"kinds": [], "total": 0})
+
+        r = _make_catalog_resource(handler)
+        r.list(region="Vermont")
+        assert "region=Vermont" in seen["url"]
+        assert "city=" not in seen["url"]
 
     def test_list_omits_unfilled_params(self) -> None:
         seen: dict[str, str] = {}

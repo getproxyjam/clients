@@ -19,6 +19,9 @@ dependencies = ["httpx>=0.27"]
 dynamic = ["version"]
 
 [project.optional-dependencies]
+# SOCKS support is optional because it is only needed to *check* a SOCKS
+# proxy; every API call the SDK makes goes direct over HTTPS.
+socks = ["httpx[socks]>=0.27"]
 dev = ["pytest>=8", "pytest-asyncio"]
 
 [project.urls]

@@ -6,12 +6,14 @@ no imports outside the standard library and `httpx`.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from types import TracebackType
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -30,17 +32,31 @@ __all__ = [
     "AsyncCatalogResource",
     "WebhooksResource",
     "AsyncWebhooksResource",
+    "IpCheckResource",
+    "AsyncIpCheckResource",
     # data types
     "Order",
     "OrderList",
     "Proxy",
     "MobileProxy",
+    "ProxyCheck",
     "TrafficUsage",
     "TrafficUsageSummary",
     "TrafficUsagePoint",
     "WalletBalance",
     "Transaction",
     "TransactionList",
+    "IpCheck",
+    "IpCheckCharge",
+    "IpCheckVendor",
+    "IpCachedCheck",
+    "IpListing",
+    "IpSourceSurvey",
+    "IpCheckSignals",
+    "IpCheckQuota",
+    "IpCheckSummary",
+    "IpCheckList",
+    "OfferLocation",
     "ProxyOffer",
     "ProxyOffersByKind",
     "Catalog",
@@ -236,6 +252,18 @@ class _Transport:
         self._default_headers = dict(default_headers) if default_headers else {}
         self._client = http_client
 
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    @property
+    def api_key(self) -> str:
+        return self._api_key
+
+    @property
+    def user_agent(self) -> str:
+        return self._user_agent
+
     def request(
         self,
         method: str,
@@ -294,6 +322,18 @@ class _AsyncTransport:
         self._user_agent = user_agent
         self._default_headers = dict(default_headers) if default_headers else {}
         self._client = http_client
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    @property
+    def api_key(self) -> str:
+        return self._api_key
+
+    @property
+    def user_agent(self) -> str:
+        return self._user_agent
 
     async def request(
         self,
@@ -528,6 +568,26 @@ class MobileProxy:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class ProxyCheck:
+    """What happened when a request was sent through one of your proxies.
+
+    A proxy that does not answer is reported as ``ok=False`` with the reason
+    in ``error`` rather than raised: a dead proxy is the *result* of a check,
+    not a failure of the call. Exceptions stay for the caller's own mistakes
+    — an unknown order, an order with nothing provisioned yet, a bad key.
+    """
+
+    order_id: str | None
+    ok: bool
+    exit_ip: str | None = None
+    latency_ms: float | None = None
+    protocol: str | None = None
+    proxy_host: str | None = None
+    proxy_port: int | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TrafficUsageSummary:
     total_used_gb: float
     avg_per_period_gb: float
@@ -661,6 +721,57 @@ class TransactionList:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class OfferLocation:
+    """One ``{region, city}`` pair the offer's ISP serves.
+
+    A filter aid only: the order is placed by ISP (``offer_id``), not by
+    location, so a location here does not pin the proxy's IP to that city —
+    it only narrows which ISP you are choosing between. ``region`` is
+    ``None`` where the catalog has no region for that city.
+    """
+
+    city: str
+    region: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> OfferLocation | None:
+        """Parse one location entry, or ``None`` if it can't be used.
+
+        ``city`` is the only thing that makes an entry usable — a missing,
+        empty or non-string ``city`` (or an entry that isn't even a dict)
+        returns ``None`` rather than raising, so one malformed entry from a
+        server on a different version doesn't take the rest of the offer
+        down with it. A ``region`` that isn't a non-empty string is treated
+        as absent.
+        """
+        if not isinstance(data, dict):
+            return None
+        city = data.get("city")
+        if not isinstance(city, str) or not city:
+            return None
+        region = data.get("region")
+        if not isinstance(region, str) or not region:
+            region = None
+        return cls(city=city, region=region)
+
+
+def _parse_offer_locations(value: Any) -> list[OfferLocation]:
+    """Parse ``locations`` off a catalog offer payload, tolerating skew.
+
+    A server on a different version may omit ``locations`` entirely or send
+    ``null``; either becomes ``[]`` rather than raising. Individual
+    malformed entries are dropped, not fatal to the rest of the list.
+    """
+    if not isinstance(value, list):
+        return []
+    return [
+        location
+        for entry in value
+        if (location := OfferLocation.from_dict(entry)) is not None
+    ]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ProxyOffer:
     id: int
     kind: str
@@ -670,6 +781,10 @@ class ProxyOffer:
     currency: str
     ip_version: str | None = None
     country_code: str | None = None
+    # Every ``{region, city}`` this offer's ISP serves in the country. []
+    # means no known city for this ISP — it still orders normally by
+    # ``offer_id``. See ``OfferLocation``.
+    locations: list[OfferLocation] = field(default_factory=list)
     # ``currency`` states the currency of each option's ``price`` (USD or STAR).
     options: list[dict[str, Any]] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -685,6 +800,7 @@ class ProxyOffer:
             currency=str(data["currency"]),
             ip_version=data.get("ip_version"),
             country_code=data.get("country_code"),
+            locations=_parse_offer_locations(data.get("locations")),
             options=[dict(o) for o in data.get("options", [])],
             raw=dict(data),
         )
@@ -973,6 +1089,163 @@ def _build_extend_order_body(
     if payment_currency is not None:
         body["payment_currency"] = payment_currency
     return body
+
+
+_PROXY_ECHO_PATH = "/ip-check/echo"
+
+# Both HTTP and HTTPS orders are reached over a plain proxy URL: the client
+# opens a CONNECT tunnel and TLS runs inside it, so the scheme here describes
+# how we talk to the proxy, not what the proxy carries.
+_PROXY_SCHEMES: dict[str, str] = {
+    "HTTP": "http",
+    "HTTPS": "http",
+    "SOCKS4": "socks4",
+    "SOCKS5": "socks5",
+}
+
+
+def _redact(text: str, *secrets: str | None) -> str:
+    """Strip credentials out of anything shown to the caller.
+
+    The proxy URL carries a password, and httpx puts URLs in its exception
+    messages. Both the raw secret and its percent-encoded form are removed:
+    a password with ``@``, ``:`` or ``/`` in it travels encoded, and an
+    encoded password is still a password.
+    """
+    for secret in secrets:
+        if secret:
+            for form in {secret, quote(secret, safe="")}:
+                text = text.replace(form, "***")
+    return text
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class _ProbeTarget:
+    """The proxy under test, and the order it belongs to if any."""
+
+    host: str
+    port: int
+    protocol: str = "HTTP"
+    username: str | None = None
+    password: str | None = None
+    order_id: str | None = None
+
+    @classmethod
+    def from_order(cls, data: Any, order_id: str) -> _ProbeTarget:
+        """Read connection details off an order payload, mobile or not."""
+        if not isinstance(data, dict):
+            raise ProxyJamError(f"order {order_id} returned no connection details")
+        if data.get("type") == "mobile":
+            host, port = data.get("host"), data.get("port")
+            username, password = data.get("username"), data.get("password")
+            protocol = data.get("protocol") or "HTTP"
+        else:
+            host, port = data.get("proxy_host"), data.get("proxy_port")
+            username, password = data.get("proxy_username"), data.get("proxy_password")
+            protocol = data.get("proxy_protocol") or "HTTP"
+        if not host or not port:
+            raise ProxyJamError(
+                f"order {order_id} has no proxy to check yet — it reports status "
+                f"{data.get('status') or data.get('proxy_status') or 'unknown'!r}. "
+                "Wait for provisioning to finish, then check again."
+            )
+        return cls(
+            host=str(host),
+            port=int(port),
+            protocol=str(protocol),
+            username=username,
+            password=password,
+            order_id=order_id,
+        )
+
+    @property
+    def proxy_url(self) -> str:
+        scheme = _PROXY_SCHEMES.get((self.protocol or "HTTP").upper())
+        if scheme is None:
+            raise ProxyJamError(
+                f"cannot check a {self.protocol!r} proxy: expected one of "
+                + ", ".join(sorted(_PROXY_SCHEMES))
+            )
+        credentials = ""
+        if self.username:
+            credentials = quote(self.username, safe="")
+            if self.password:
+                credentials += ":" + quote(self.password, safe="")
+            credentials += "@"
+        return f"{scheme}://{credentials}{self.host}:{self.port}"
+
+    def redact(self, text: str) -> str:
+        return _redact(text, self.password, self.username)
+
+    def failure(self, reason: str) -> ProxyCheck:
+        return ProxyCheck(
+            order_id=self.order_id,
+            ok=False,
+            protocol=self.protocol,
+            proxy_host=self.host,
+            proxy_port=self.port,
+            error=self.redact(reason),
+        )
+
+
+class _ProxyProbe:
+    """One request through the proxy, and the verdict it earns.
+
+    Shared by the sync and async resources: building the request and reading
+    the answer are the same in both, so only the awaiting lives in the
+    resource methods.
+    """
+
+    def __init__(
+        self, transport: _Transport | _AsyncTransport, target: _ProbeTarget
+    ) -> None:
+        self._target = target
+        self.url = transport.base_url + _PROXY_ECHO_PATH
+        self.headers = {"X-API-Key": transport.api_key, "Accept": "application/json"}
+        if transport.user_agent:
+            self.headers["User-Agent"] = transport.user_agent
+
+    def failed(self, exc: httpx.HTTPError) -> ProxyCheck:
+        """A proxy that did not carry the request is a result, not an error."""
+        return self._target.failure(f"{type(exc).__name__}: {exc}")
+
+    def interpret(self, response: httpx.Response, latency_ms: float) -> ProxyCheck:
+        """Turn one answer into a verdict.
+
+        A rejected credential is the caller's problem and is raised. Anything
+        else that answers wrongly is the proxy's problem and is reported.
+        """
+        target = self._target
+        if response.status_code in (401, 403):
+            _raise_for_status(response)
+        if response.status_code == 407:
+            return target.failure("the proxy rejected its own credentials (407)")
+        if response.status_code != 200:
+            return target.failure(
+                f"the request went through but answered {response.status_code}"
+            )
+        try:
+            exit_ip = str(response.json()["ip"])
+        except (ValueError, KeyError, TypeError):
+            return target.failure(
+                "the answer did not carry an address — something intercepted it"
+            )
+        return ProxyCheck(
+            order_id=target.order_id,
+            ok=True,
+            exit_ip=exit_ip,
+            latency_ms=round(latency_ms, 1),
+            protocol=target.protocol,
+            proxy_host=target.host,
+            proxy_port=target.port,
+        )
+
+
+def _socks_hint() -> ProxyJamError:
+    return ProxyJamError(
+        "checking a SOCKS proxy needs the optional SOCKS support: "
+        'pip install "proxyjam[socks]"'
+    )
 
 
 class OrdersResource:
@@ -1285,6 +1558,83 @@ class ProxiesResource:
     def signatures(self) -> list[str]:
         return list(self._t.request("GET", "/orders/mobile-signatures"))
 
+    def check(self, order_id: str, *, timeout: float = 15.0) -> ProxyCheck:
+        """Send one request through this order's proxy and report what came back.
+
+        The exit address is *measured*, not asserted: the request goes out
+        through the proxy and reads back the address our API saw it arrive
+        from. If that address comes back, the proxy carries traffic.
+
+        A short-lived client is opened through the order's own proxy and
+        closed here, with ``timeout`` bounding the whole probe; the API
+        client's connection is never reused — it must keep going direct. To
+        probe with a client you routed yourself, use ``check_endpoint``.
+
+        A proxy that does not answer returns ``ok=False`` with the reason.
+        An unknown order raises ``NotFoundError``; one with nothing
+        provisioned yet raises ``ProxyJamError``.
+        """
+        data = self._t.request("GET", f"/orders/{order_id}")
+        target = _ProbeTarget.from_order(data, order_id)
+        return self._probe(target, timeout=timeout, http_client=None)
+
+    def check_endpoint(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str | None = None,
+        password: str | None = None,
+        protocol: str = "HTTP",
+        order_id: str | None = None,
+        timeout: float = 15.0,
+        http_client: httpx.Client | None = None,
+    ) -> ProxyCheck:
+        """The same check against credentials you already hold.
+
+        Use it before an order exists, or for a proxy bought elsewhere. Pass
+        ``http_client`` to supply your own routed client — then ``timeout``
+        is that client's to honour; otherwise a short-lived one is opened
+        through the proxy and closed here.
+        """
+        target = _ProbeTarget(
+            host=host,
+            port=port,
+            protocol=protocol,
+            username=username,
+            password=password,
+            order_id=order_id,
+        )
+        return self._probe(target, timeout=timeout, http_client=http_client)
+
+    def _probe(
+        self,
+        target: _ProbeTarget,
+        *,
+        timeout: float,
+        http_client: httpx.Client | None,
+    ) -> ProxyCheck:
+        # Resolved first so an unsupported protocol is refused before any
+        # request, whichever client would have carried it.
+        proxy_url = target.proxy_url
+        probe = _ProxyProbe(self._t, target)
+        client = http_client
+        if client is None:
+            try:
+                client = httpx.Client(proxy=proxy_url, timeout=timeout)
+            except ImportError as e:
+                raise _socks_hint() from e
+
+        started = time.perf_counter()
+        try:
+            response = client.request("GET", probe.url, headers=probe.headers)
+        except httpx.HTTPError as e:
+            return probe.failed(e)
+        finally:
+            if client is not http_client:
+                client.close()
+        return probe.interpret(response, (time.perf_counter() - started) * 1000)
+
 
 class AsyncProxiesResource:
     def __init__(self, transport: _AsyncTransport) -> None:
@@ -1350,6 +1700,67 @@ class AsyncProxiesResource:
 
     async def signatures(self) -> list[str]:
         return list(await self._t.request("GET", "/orders/mobile-signatures"))
+
+    async def check(self, order_id: str, *, timeout: float = 15.0) -> ProxyCheck:
+        """Send one request through this order's proxy and report what came back.
+
+        See ``ProxiesResource.check``; the behaviour is identical.
+        """
+        data = await self._t.request("GET", f"/orders/{order_id}")
+        target = _ProbeTarget.from_order(data, order_id)
+        return await self._probe(target, timeout=timeout, http_client=None)
+
+    async def check_endpoint(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str | None = None,
+        password: str | None = None,
+        protocol: str = "HTTP",
+        order_id: str | None = None,
+        timeout: float = 15.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> ProxyCheck:
+        """The same check against credentials you already hold.
+
+        See ``ProxiesResource.check_endpoint``; the behaviour is identical.
+        """
+        target = _ProbeTarget(
+            host=host,
+            port=port,
+            protocol=protocol,
+            username=username,
+            password=password,
+            order_id=order_id,
+        )
+        return await self._probe(target, timeout=timeout, http_client=http_client)
+
+    async def _probe(
+        self,
+        target: _ProbeTarget,
+        *,
+        timeout: float,
+        http_client: httpx.AsyncClient | None,
+    ) -> ProxyCheck:
+        proxy_url = target.proxy_url
+        probe = _ProxyProbe(self._t, target)
+        client = http_client
+        if client is None:
+            try:
+                client = httpx.AsyncClient(proxy=proxy_url, timeout=timeout)
+            except ImportError as e:
+                raise _socks_hint() from e
+
+        started = time.perf_counter()
+        try:
+            response = await client.request("GET", probe.url, headers=probe.headers)
+        except httpx.HTTPError as e:
+            return probe.failed(e)
+        finally:
+            if client is not http_client:
+                await client.aclose()
+        return probe.interpret(response, (time.perf_counter() - started) * 1000)
 
 
 class WalletsResource:
@@ -1422,6 +1833,8 @@ class AsyncWalletsResource:
 def _build_catalog_params(
     kind: str | None,
     country: str | None,
+    city: str | None,
+    region: str | None,
     is_available: bool | None,
     currency: str | None,
 ) -> dict[str, Any] | None:
@@ -1430,6 +1843,10 @@ def _build_catalog_params(
         params["kind"] = kind
     if country is not None:
         params["country"] = country
+    if city is not None:
+        params["city"] = city
+    if region is not None:
+        params["region"] = region
     if is_available is not None:
         params["is_available"] = is_available
     if currency is not None:
@@ -1446,13 +1863,26 @@ class CatalogResource:
         *,
         kind: str | None = None,
         country: str | None = None,
+        city: str | None = None,
+        region: str | None = None,
         is_available: bool | None = None,
         currency: str | None = None,
     ) -> Catalog:
+        """List proxy offers.
+
+        ``region`` and ``city`` narrow which ISPs are offered — they can be
+        used separately or together. The order is still placed by ISP
+        (``offer_id``), so the proxy comes from that ISP's pool and a
+        specific city is never guaranteed; see ``OfferLocation``. While
+        location filtering is disabled for your account, passing either
+        raises ``PermissionError`` (403).
+        """
         data = self._t.request(
             "GET",
             "/catalog",
-            params=_build_catalog_params(kind, country, is_available, currency),
+            params=_build_catalog_params(
+                kind, country, city, region, is_available, currency
+            ),
         )
         return Catalog.from_dict(data)
 
@@ -1466,13 +1896,26 @@ class AsyncCatalogResource:
         *,
         kind: str | None = None,
         country: str | None = None,
+        city: str | None = None,
+        region: str | None = None,
         is_available: bool | None = None,
         currency: str | None = None,
     ) -> Catalog:
+        """List proxy offers.
+
+        ``region`` and ``city`` narrow which ISPs are offered — they can be
+        used separately or together. The order is still placed by ISP
+        (``offer_id``), so the proxy comes from that ISP's pool and a
+        specific city is never guaranteed; see ``OfferLocation``. While
+        location filtering is disabled for your account, passing either
+        raises ``PermissionError`` (403).
+        """
         data = await self._t.request(
             "GET",
             "/catalog",
-            params=_build_catalog_params(kind, country, is_available, currency),
+            params=_build_catalog_params(
+                kind, country, city, region, is_available, currency
+            ),
         )
         return Catalog.from_dict(data)
 
@@ -1576,10 +2019,360 @@ class AsyncWebhooksResource:
 
 
 # ---------------------------------------------------------------------------
+# IP reputation check
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheckCharge:
+    """What one check cost. ``amount`` is a decimal string, not a number."""
+
+    amount: str
+    currency: str
+    free: bool
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheckCharge:
+        return cls(
+            amount=str(data["amount"]),
+            currency=str(data["currency"]),
+            free=bool(data["free"]),
+        )
+
+    def as_decimal(self) -> Decimal:
+        return Decimal(self.amount)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheckVendor:
+    """One reputation source's reading.
+
+    ``status`` is ``ok`` or ``unavailable``. An unavailable source is
+    excluded from the verdict rather than counted as clean, so treat a
+    ``None`` band as "no opinion", never as "no problem".
+
+    Do not compare two sources' ``score`` values without reading
+    ``score_derived`` and the two ``*_metric`` fields first. ``score`` is a
+    measurement for some sources and a band midpoint for others, and
+    ``risk`` is not the same question from one source to the next.
+    """
+
+    vendor: str
+    label: str
+    status: str
+    band: str | None = None
+    score: int | None = None
+    risk: str | None = None
+    score_metric: str | None = None
+    """The source field behind ``score``; ``None`` when it published no
+    number of its own."""
+    risk_metric: str | None = None
+    """The source field behind ``risk``. One source puts a risk level here,
+    another how frequently the address is reported — so a high score beside
+    a low wording is consistent, not contradictory."""
+    score_derived: bool = False
+    """True when ``score`` was assigned from the band rather than measured."""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheckVendor:
+        score = data.get("score")
+        return cls(
+            vendor=str(data["vendor"]),
+            label=str(data["label"]),
+            status=str(data["status"]),
+            band=data.get("band"),
+            score=int(score) if score is not None else None,
+            risk=data.get("risk"),
+            # Defaulted rather than required: the SDK is pinned by callers
+            # and has to keep parsing a body from an API older than itself.
+            score_metric=data.get("score_metric"),
+            risk_metric=data.get("risk_metric"),
+            score_derived=bool(data.get("score_derived", False)),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheckSignals:
+    """Threat signals. ``proxy_detected`` and ``datacenter`` are reported
+    for information only and never move the verdict."""
+
+    tor: bool = False
+    vpn: bool = False
+    proxy_detected: bool = False
+    datacenter: bool = False
+    recent_abuse: bool = False
+    known_abuser: bool = False
+    blocklists: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheckSignals:
+        return cls(
+            tor=bool(data.get("tor", False)),
+            vpn=bool(data.get("vpn", False)),
+            proxy_detected=bool(data.get("proxy_detected", False)),
+            datacenter=bool(data.get("datacenter", False)),
+            recent_abuse=bool(data.get("recent_abuse", False)),
+            known_abuser=bool(data.get("known_abuser", False)),
+            blocklists=tuple(str(b) for b in data.get("blocklists", [])),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheck:
+    """One completed reputation check."""
+
+    ip: str
+    verdict: str
+    risk_score: int
+    charge: IpCheckCharge
+    signals: IpCheckSignals
+    vendors: tuple[IpCheckVendor, ...]
+    checked_at: datetime | None = None
+    cached: bool = False
+    partial: bool = False
+    id: str | None = None  # noqa: A003
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheck:
+        check_id = data.get("id")
+        return cls(
+            ip=str(data["ip"]),
+            verdict=str(data["verdict"]),
+            risk_score=int(data["risk_score"]),
+            charge=IpCheckCharge.from_dict(data["charge"]),
+            signals=IpCheckSignals.from_dict(data.get("signals", {})),
+            vendors=tuple(IpCheckVendor.from_dict(v) for v in data.get("vendors", [])),
+            checked_at=_parse_dt(data.get("checked_at")),
+            cached=bool(data.get("cached", False)),
+            partial=bool(data.get("partial", False)),
+            id=str(check_id) if check_id is not None else None,
+            raw=dict(data),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheckQuota:
+    """Free checks remaining, and the price once they run out.
+
+    A check can still be free when ``free_available`` is zero: a recent
+    result for the same address is reused at no charge, which cannot be
+    known before the address is given.
+    """
+
+    entitled: int
+    used: int
+    free_available: int
+    price: str
+    currency: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheckQuota:
+        return cls(
+            entitled=int(data["entitled"]),
+            used=int(data["used"]),
+            free_available=int(data["free_available"]),
+            price=str(data["price"]),
+            currency=str(data["currency"]),
+        )
+
+    def price_as_decimal(self) -> Decimal:
+        return Decimal(self.price)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheckSummary:
+    """One row of check history, without the per-source detail."""
+
+    id: str  # noqa: A003
+    ip: str
+    verdict: str
+    risk_score: int
+    charge: IpCheckCharge
+    checked_at: datetime | None = None
+    partial: bool = False
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheckSummary:
+        return cls(
+            id=str(data["id"]),
+            ip=str(data["ip"]),
+            verdict=str(data["verdict"]),
+            risk_score=int(data["risk_score"]),
+            charge=IpCheckCharge.from_dict(data["charge"]),
+            checked_at=_parse_dt(data.get("checked_at")),
+            partial=bool(data.get("partial", False)),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCheckList:
+    checks: tuple[IpCheckSummary, ...]
+    total: int
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCheckList:
+        return cls(
+            checks=tuple(IpCheckSummary.from_dict(c) for c in data.get("checks", [])),
+            total=int(data.get("total", 0)),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpListing:
+    """One published blocklist's answer about an address.
+
+    Every list answers. ``listed=False`` from a source that refreshed an
+    hour ago is a real finding; the same words from one that has never
+    loaded are not, and ``synced_at`` is what tells the two apart.
+    """
+
+    source: str
+    label: str
+    claim: str
+    """What membership would mean: ``blocklist`` (a publisher saying not to
+    route this address), ``recent_abuse`` (a honeypot report from the last
+    couple of days) or ``tor_exit`` (what the address is, not what it did).
+    Only ``blocklist`` decides a verdict."""
+    listed: bool
+    network: str | None = None
+    """The matching range when listed. A /20 listing and a single-host
+    listing are different claims."""
+    attribution: str = ""
+    synced_at: datetime | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpListing:
+        return cls(
+            source=str(data["source"]),
+            label=str(data["label"]),
+            claim=str(data["claim"]),
+            listed=bool(data.get("listed", False)),
+            network=data.get("network"),
+            attribution=str(data.get("attribution", "")),
+            synced_at=_parse_dt(data.get("synced_at")),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpCachedCheck:
+    """A recent paid check on the same address, reused at no cost."""
+
+    vendors: tuple[IpCheckVendor, ...] = ()
+    verdict: str = ""
+    risk_score: int = 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpCachedCheck:
+        return cls(
+            vendors=tuple(IpCheckVendor.from_dict(v) for v in data.get("vendors", [])),
+            verdict=str(data.get("verdict", "")),
+            risk_score=int(data.get("risk_score", 0)),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class IpSourceSurvey:
+    """Every source's own answer, without reconciling them.
+
+    The companion to ``ip_check.check``, not a cheaper version of it. That
+    call asks three vendors and returns one verdict; this one shows what
+    each source says and leaves the judgement to you — which matters,
+    because the vendors' numbers are not on a common scale. Read
+    ``score_metric`` and ``score_derived`` before comparing two of them.
+
+    Costs nothing: the lists are held locally and no vendor is called.
+    ``cached_check`` is present only when a recent paid check on the same
+    address is still cached — ``None`` means nothing was asked, which is
+    not the same as every vendor being unreachable.
+    """
+
+    ip: str
+    checked_at: datetime | None = None
+    listings: tuple[IpListing, ...] = ()
+    cached_check: IpCachedCheck | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> IpSourceSurvey:
+        cached = data.get("cached_check")
+        return cls(
+            ip=str(data["ip"]),
+            checked_at=_parse_dt(data.get("checked_at")),
+            listings=tuple(IpListing.from_dict(x) for x in data.get("listings", [])),
+            cached_check=IpCachedCheck.from_dict(cached) if cached else None,
+        )
+
+
+class IpCheckResource:
+    def __init__(self, transport: _Transport) -> None:
+        self._t = transport
+
+    def check(self, ip: str, *, idempotency_key: str | None = None) -> IpCheck:
+        """Score one address. Billable — pass an ``idempotency_key`` so a
+        retry replays the original answer instead of paying twice."""
+        data = self._t.request(
+            "POST", "/ip-check", json={"ip": ip}, idempotency_key=idempotency_key
+        )
+        return IpCheck.from_dict(data)
+
+    def quota(self) -> IpCheckQuota:
+        return IpCheckQuota.from_dict(self._t.request("GET", "/ip-check/quota"))
+
+    def list(  # noqa: A003
+        self, *, limit: int = 50, offset: int = 0
+    ) -> IpCheckList:
+        data = self._t.request(
+            "GET", "/ip-check", params={"limit": limit, "offset": offset}
+        )
+        return IpCheckList.from_dict(data)
+
+    def sources(self, ip: str) -> IpSourceSurvey:
+        """Every source's answer side by side. Free — no vendor is called."""
+        return IpSourceSurvey.from_dict(
+            self._t.request("POST", "/ip-check/sources", json={"ip": ip})
+        )
+
+    def get(self, check_id: str) -> IpCheck:
+        return IpCheck.from_dict(self._t.request("GET", f"/ip-check/{check_id}"))
+
+
+class AsyncIpCheckResource:
+    def __init__(self, transport: _AsyncTransport) -> None:
+        self._t = transport
+
+    async def check(self, ip: str, *, idempotency_key: str | None = None) -> IpCheck:
+        data = await self._t.request(
+            "POST", "/ip-check", json={"ip": ip}, idempotency_key=idempotency_key
+        )
+        return IpCheck.from_dict(data)
+
+    async def quota(self) -> IpCheckQuota:
+        data = await self._t.request("GET", "/ip-check/quota")
+        return IpCheckQuota.from_dict(data)
+
+    async def list(  # noqa: A003
+        self, *, limit: int = 50, offset: int = 0
+    ) -> IpCheckList:
+        data = await self._t.request(
+            "GET", "/ip-check", params={"limit": limit, "offset": offset}
+        )
+        return IpCheckList.from_dict(data)
+
+    async def sources(self, ip: str) -> IpSourceSurvey:
+        """Every source's answer side by side. Free — no vendor is called."""
+        data = await self._t.request("POST", "/ip-check/sources", json={"ip": ip})
+        return IpSourceSurvey.from_dict(data)
+
+    async def get(self, check_id: str) -> IpCheck:
+        data = await self._t.request("GET", f"/ip-check/{check_id}")
+        return IpCheck.from_dict(data)
+
+
+# ---------------------------------------------------------------------------
 # Sync facade
 # ---------------------------------------------------------------------------
 
-__version__ = "0.2.0"
+__version__ = "0.5.0"
 
 # Real route handlers are mounted at /public/v1 on the API host. /sdk/v1 is
 # the docs-only mount (hosts no routers); pointing the default there would
@@ -1643,6 +2436,7 @@ class ProxyJamClient:
         self.wallets = WalletsResource(self._transport)
         self.catalog = CatalogResource(self._transport)
         self.webhooks = WebhooksResource(self._transport)
+        self.ip_check = IpCheckResource(self._transport)
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> ProxyJamClient:
@@ -1666,6 +2460,7 @@ class ProxyJamClient:
         self.wallets = _ClosedSentinel("wallets")  # type: ignore[assignment]
         self.catalog = _ClosedSentinel("catalog")  # type: ignore[assignment]
         self.webhooks = _ClosedSentinel("webhooks")  # type: ignore[assignment]
+        self.ip_check = _ClosedSentinel("ip_check")  # type: ignore[assignment]
 
     def __enter__(self) -> ProxyJamClient:
         return self
@@ -1724,6 +2519,7 @@ class AsyncProxyJamClient:
         self.wallets = AsyncWalletsResource(self._transport)
         self.catalog = AsyncCatalogResource(self._transport)
         self.webhooks = AsyncWebhooksResource(self._transport)
+        self.ip_check = AsyncIpCheckResource(self._transport)
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> AsyncProxyJamClient:
@@ -1745,6 +2541,7 @@ class AsyncProxyJamClient:
         self.wallets = _ClosedSentinel("wallets")  # type: ignore[assignment]
         self.catalog = _ClosedSentinel("catalog")  # type: ignore[assignment]
         self.webhooks = _ClosedSentinel("webhooks")  # type: ignore[assignment]
+        self.ip_check = _ClosedSentinel("ip_check")  # type: ignore[assignment]
 
     async def __aenter__(self) -> AsyncProxyJamClient:
         return self
