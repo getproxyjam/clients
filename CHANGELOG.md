@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `ProxyJamAPIError.code` and the exception message are now read from the API's error body,
+  `{"error": {"code", "message", ...}}`. `code` used to be `None` for every API error and the
+  message was the printed `error` object. `response_body` is still the whole body.
+
+### Changed
+
+- `proxies.rotate_credentials(order_id)` with neither `ips` nor `passwords` now gets a new random
+  password from the server (the login stays); it used to be refused with a 422.
+
 ## [0.5.0] - 2026-09-22
 
 ### Changed

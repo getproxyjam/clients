@@ -160,7 +160,7 @@ apply to **mobile rotating** proxies; the rest apply to other proxy types.
 | Method | Returns | Description |
 | --- | --- | --- |
 | `proxies.reset_ip(order_id)` | `MobileProxy` | Rotate the proxy's IP now. |
-| `proxies.rotate_credentials(order_id, *, ips=None, passwords=None)` | `MobileProxy` | Replace allowed IPs and/or passwords. |
+| `proxies.rotate_credentials(order_id, *, ips=None, passwords=None)` | `MobileProxy` | Replace allowed IPs and/or passwords; with neither, the server issues a new random password and keeps the login. |
 | `proxies.rotate_signature(order_id, signature)` | `MobileProxy` | Change the device signature. |
 | `proxies.set_tags(order_id, tags)` | `MobileProxy` | Replace the proxy's tags. |
 | `proxies.release(order_id)` | `MobileProxy` | Release the proxy. |
@@ -238,11 +238,16 @@ print(result.verdict, result.risk_score)
 | `webhooks.update(endpoint_id, *, url=None, enabled=None)` | `WebhookEndpoint` | Update an endpoint's URL or enabled flag. |
 | `webhooks.delete(endpoint_id)` | `None` | Delete an endpoint. |
 | `webhooks.send_test(endpoint_id)` | `WebhookTestResult` | Send a test delivery and return the attempt detail. |
+| `webhooks.rotate_secret(endpoint_id, *, grace_seconds=86400)` | `WebhookEndpointWithSecret` | Issue a new signing secret, returned **once**. The old one keeps signing for `grace_seconds` (at most a day; `0` stops it at once); `previous_secret_expires_at` shows when it stops. |
 
 ```python
 endpoint = proxyjam.webhooks.create("https://example.com/hooks/proxyjam")
 print(endpoint.signing_secret)  # shown only at creation — persist it now
 ```
+
+An endpoint that keeps failing switches itself off: `endpoint.enabled` is `False`,
+`endpoint.disabled_reason` is `"auto_failures"` and `endpoint.disabled_at` says when. Turn it back
+on with `webhooks.update(endpoint_id, enabled=True)` once the receiver is fixed.
 
 ## Idempotency
 

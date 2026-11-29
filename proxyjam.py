@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import quote
 
 import httpx
@@ -187,6 +187,17 @@ def _parse_error_body(
         except ValueError:
             return resp.text or None, resp.text or f"HTTP {resp.status_code}", None
         if isinstance(body, dict):
+            # The API answers every error as {"error": {"code", "message",
+            # "details", "request_id"}}; the top-level keys below are only
+            # for a body that did not come from it (a proxy, a load balancer).
+            envelope = body.get("error")
+            if isinstance(envelope, dict):
+                envelope_code = envelope.get("code")
+                return (
+                    body,
+                    str(envelope.get("message") or f"HTTP {resp.status_code}"),
+                    envelope_code if isinstance(envelope_code, str) else None,
+                )
             message = (
                 body.get("detail")
                 or body.get("message")
@@ -849,10 +860,18 @@ class WebhookEndpoint:
     updated_at: datetime
     last_test_at: datetime | None = None
     last_delivery_at: datetime | None = None
+    disabled_reason: str | None = None
+    disabled_at: datetime | None = None
+    previous_secret_expires_at: datetime | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WebhookEndpoint:
+        return cls._from(data)
+
+    @classmethod
+    def _from(cls, data: dict[str, Any], **extra: Any) -> Self:
+        """The endpoint fields read from ``data``, plus a subclass's ``extra``."""
         return cls(
             id=str(data["id"]),
             user_id=str(data["user_id"]),
@@ -864,47 +883,29 @@ class WebhookEndpoint:
             updated_at=datetime.fromisoformat(data["updated_at"]),
             last_test_at=_parse_dt(data.get("last_test_at")),
             last_delivery_at=_parse_dt(data.get("last_delivery_at")),
+            disabled_reason=data.get("disabled_reason"),
+            disabled_at=_parse_dt(data.get("disabled_at")),
+            previous_secret_expires_at=_parse_dt(
+                data.get("previous_secret_expires_at")
+            ),
             raw=dict(data),
+            **extra,
         )
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class WebhookEndpointWithSecret:
+class WebhookEndpointWithSecret(WebhookEndpoint):
     """Returned from `webhooks.create()` — includes the raw `signing_secret`.
 
     The signing secret is shown only at creation time. Store it securely;
     subsequent endpoint reads return only ``secret_preview``.
     """
 
-    id: str
-    user_id: str
-    event_type: str
-    url: str
-    enabled: bool
-    secret_preview: str
     signing_secret: str
-    created_at: datetime
-    updated_at: datetime
-    last_test_at: datetime | None = None
-    last_delivery_at: datetime | None = None
-    raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WebhookEndpointWithSecret:
-        return cls(
-            id=str(data["id"]),
-            user_id=str(data["user_id"]),
-            event_type=str(data["event_type"]),
-            url=str(data["url"]),
-            enabled=bool(data["enabled"]),
-            secret_preview=str(data["secret_preview"]),
-            signing_secret=str(data["signing_secret"]),
-            created_at=datetime.fromisoformat(data["created_at"]),
-            updated_at=datetime.fromisoformat(data["updated_at"]),
-            last_test_at=_parse_dt(data.get("last_test_at")),
-            last_delivery_at=_parse_dt(data.get("last_delivery_at")),
-            raw=dict(data),
-        )
+        return cls._from(data, signing_secret=str(data["signing_secret"]))
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -1974,6 +1975,24 @@ class WebhooksResource:
         data = self._t.request("POST", f"/webhooks/{endpoint_id}/test")
         return WebhookTestResult.from_dict(data)
 
+    def rotate_secret(
+        self,
+        endpoint_id: str,
+        *,
+        grace_seconds: int = 86400,
+    ) -> WebhookEndpointWithSecret:
+        """Issue a new signing secret, returned **once**.
+
+        The old secret keeps signing next to the new one for ``grace_seconds``
+        (at most a day; ``0`` stops it at once), so receivers can switch over.
+        """
+        data = self._t.request(
+            "POST",
+            f"/webhooks/{endpoint_id}/rotate-secret",
+            json={"grace_seconds": grace_seconds},
+        )
+        return WebhookEndpointWithSecret.from_dict(data)
+
 
 class AsyncWebhooksResource:
     def __init__(self, transport: _AsyncTransport) -> None:
@@ -2016,6 +2035,20 @@ class AsyncWebhooksResource:
     async def send_test(self, endpoint_id: str) -> WebhookTestResult:
         data = await self._t.request("POST", f"/webhooks/{endpoint_id}/test")
         return WebhookTestResult.from_dict(data)
+
+    async def rotate_secret(
+        self,
+        endpoint_id: str,
+        *,
+        grace_seconds: int = 86400,
+    ) -> WebhookEndpointWithSecret:
+        """Async twin of :meth:`WebhooksResource.rotate_secret`."""
+        data = await self._t.request(
+            "POST",
+            f"/webhooks/{endpoint_id}/rotate-secret",
+            json={"grace_seconds": grace_seconds},
+        )
+        return WebhookEndpointWithSecret.from_dict(data)
 
 
 # ---------------------------------------------------------------------------

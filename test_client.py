@@ -271,6 +271,50 @@ class TestSyncTransport:
             t.request("GET", "/x")
         assert ei.value.request_id == "cor-9"
 
+    def test_api_error_envelope_gives_code_and_message(self) -> None:
+        envelope = {
+            "error": {
+                "code": "INSUFFICIENT_FUNDS",
+                "message": "Not enough balance",
+                "details": {"required": 0.1, "available": 0.0},
+                "request_id": "req-1",
+            }
+        }
+        t = _Transport(
+            api_key="pj",
+            base_url="https://api.test",
+            user_agent="",
+            default_headers=None,
+            http_client=_mock_client(lambda r: httpx.Response(409, json=envelope)),
+        )
+        with pytest.raises(ConflictError) as ei:
+            t.request("GET", "/x")
+        assert ei.value.code == "INSUFFICIENT_FUNDS"
+        assert str(ei.value) == "Not enough balance"
+        assert ei.value.response_body == envelope
+
+    @pytest.mark.parametrize(
+        "error",
+        [{"code": 7}, {}],
+        ids=["code-not-a-string", "no-message"],
+    )
+    def test_api_error_envelope_without_usable_fields(
+        self, error: dict[str, Any]
+    ) -> None:
+        t = _Transport(
+            api_key="pj",
+            base_url="https://api.test",
+            user_agent="",
+            default_headers=None,
+            http_client=_mock_client(
+                lambda r: httpx.Response(404, json={"error": error})
+            ),
+        )
+        with pytest.raises(NotFoundError) as ei:
+            t.request("GET", "/x")
+        assert ei.value.code is None
+        assert str(ei.value) == "HTTP 404"
+
     def test_non_json_error_body_kept_as_str(self) -> None:
         t = _Transport(
             api_key="pj",
@@ -1247,6 +1291,21 @@ class TestProxiesResource:
         r = _make_proxies_resource(handler)
         r.rotate_credentials("ord_1", ips=["1.1.1.1"])
         assert seen["body"] == {"ips": ["1.1.1.1"]}
+
+    def test_rotate_credentials_with_no_arguments_asks_for_a_new_password(
+        self,
+    ) -> None:
+        # The API reads an empty body as "issue a new random password".
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json=_mobile_proxy_json())
+
+        r = _make_proxies_resource(handler)
+        result = r.rotate_credentials("ord_1")
+        assert seen["body"] == {}
+        assert isinstance(result, MobileProxy)
 
     def test_rotate_signature(self) -> None:
         seen: dict[str, Any] = {}
@@ -2369,6 +2428,64 @@ class TestWebhooksResource:
         assert result.delivery.delivery.status == "delivered"
         assert result.delivery.attempts[0].response_status == 200
 
+    def test_endpoint_parses_auto_disable_and_rotation_fields(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            **_WEBHOOK_BASE,
+                            "enabled": False,
+                            "disabled_reason": "auto_failures",
+                            "disabled_at": "2026-05-26T10:00:00+00:00",
+                            "previous_secret_expires_at": "2026-05-27T10:00:00+00:00",
+                        },
+                        _WEBHOOK_BASE,
+                    ]
+                },
+            )
+
+        off, on = _make_webhooks_resource(handler).list().items
+        assert off.disabled_reason == "auto_failures"
+        assert off.disabled_at == datetime(2026, 5, 26, 10, tzinfo=UTC)
+        assert off.previous_secret_expires_at == datetime(2026, 5, 27, 10, tzinfo=UTC)
+        assert on.disabled_reason is None
+        assert on.disabled_at is None
+        assert on.previous_secret_expires_at is None
+
+    def test_rotate_secret_sends_the_grace_explicitly(self) -> None:
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == "POST"
+            assert request.url.path.endswith("/webhooks/wh_1/rotate-secret")
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    **_WEBHOOK_BASE,
+                    "signing_secret": "whsec_rotated",
+                    "disabled_reason": "auto_failures",
+                    "disabled_at": "2026-05-26T10:00:00+00:00",
+                    "previous_secret_expires_at": "2026-05-26T11:00:00+00:00",
+                },
+            )
+
+        r = _make_webhooks_resource(handler)
+        rotated = r.rotate_secret("wh_1")
+        assert seen["body"] == {"grace_seconds": 86400}
+        assert isinstance(rotated, WebhookEndpointWithSecret)
+        assert rotated.signing_secret == "whsec_rotated"
+        assert rotated.disabled_reason == "auto_failures"
+        assert rotated.disabled_at == datetime(2026, 5, 26, 10, tzinfo=UTC)
+        assert rotated.previous_secret_expires_at == datetime(
+            2026, 5, 26, 11, tzinfo=UTC
+        )
+
+        r.rotate_secret("wh_1", grace_seconds=0)
+        assert seen["body"] == {"grace_seconds": 0}
+
 
 @pytest.mark.asyncio
 class TestAsyncWebhooksResource:
@@ -2397,6 +2514,26 @@ class TestAsyncWebhooksResource:
 
         r = _make_async_webhooks_resource(handler)
         assert await r.delete("wh_1") is None
+
+    async def test_rotate_secret(self) -> None:
+        seen: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path.endswith("/webhooks/wh_1/rotate-secret")
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={**_WEBHOOK_BASE, "signing_secret": "whsec_async_rotated"},
+            )
+
+        r = _make_async_webhooks_resource(handler)
+        rotated = await r.rotate_secret("wh_1", grace_seconds=3600)
+        assert seen["body"] == {"grace_seconds": 3600}
+        assert rotated.signing_secret == "whsec_async_rotated"
+        assert rotated.previous_secret_expires_at is None
+
+        await r.rotate_secret("wh_1")
+        assert seen["body"] == {"grace_seconds": 86400}
 
 
 # ---------------------------------------------------------------------------
